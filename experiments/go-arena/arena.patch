@@ -1,0 +1,517 @@
+diff --git a/internal/impl/arena_experiment_off.go b/internal/impl/arena_experiment_off.go
+new file mode 100644
+index 0000000..a187eb8
+--- /dev/null
++++ b/internal/impl/arena_experiment_off.go
+@@ -0,0 +1,28 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build !goexperiment.arenas
++
++package impl
++
++// ARENA EXPERIMENT: heap fallbacks, identical to pre-patch behavior.
++// See arena_experiment_on.go for the GOEXPERIMENT=arenas variants.
++
++import "reflect"
++
++func (o unmarshalOptions) newValue(t reflect.Type) reflect.Value {
++	return reflect.New(t)
++}
++
++func (o unmarshalOptions) bytesCopy(v []byte) []byte {
++	return append(emptyBuf[:], v...)
++}
++
++func (o unmarshalOptions) bytesCopyNoZero(v []byte) []byte {
++	return append(([]byte)(nil), v...)
++}
++
++func (o unmarshalOptions) stringCopy(v []byte) string { return string(v) }
++
++func (o unmarshalOptions) newString() *string { return new(string) }
+diff --git a/internal/impl/arena_experiment_on.go b/internal/impl/arena_experiment_on.go
+new file mode 100644
+index 0000000..1380057
+--- /dev/null
++++ b/internal/impl/arena_experiment_on.go
+@@ -0,0 +1,80 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build goexperiment.arenas
++
++package impl
++
++// ARENA EXPERIMENT (protobuf-go fork spike, not for upstream):
++// helpers used when GOEXPERIMENT=arenas and unmarshalOptions.arena != nil.
++// The arena is carried as `any` (holding *arena.Arena) so that the rest of
++// this package compiles without the experiment. See arena_experiment_off.go
++// for the identical heap fallbacks.
++
++import (
++	"arena"
++	"reflect"
++	"unsafe"
++)
++
++func (o unmarshalOptions) arenaPtr() *arena.Arena {
++	if o.arena == nil {
++		return nil
++	}
++	a, _ := o.arena.(*arena.Arena)
++	return a
++}
++
++// newValue is reflect.New(t), allocating in the arena when present.
++func (o unmarshalOptions) newValue(t reflect.Type) reflect.Value {
++	if a := o.arenaPtr(); a != nil {
++		return reflect.ArenaNew(a, t)
++	}
++	return reflect.New(t)
++}
++
++// bytesCopy copies v, allocating the copy in the arena when present.
++// Semantics match append(emptyBuf[:], v...): a zero-length input yields a
++// non-nil empty slice (via the heap path, as before).
++func (o unmarshalOptions) bytesCopy(v []byte) []byte {
++	a := o.arenaPtr()
++	if a == nil || len(v) == 0 {
++		return append(emptyBuf[:], v...)
++	}
++	out := arena.MakeSlice[byte](a, len(v), len(v))
++	copy(out, v)
++	return out
++}
++
++// bytesCopyNoZero matches append(([]byte)(nil), v...): empty input yields nil.
++func (o unmarshalOptions) bytesCopyNoZero(v []byte) []byte {
++	a := o.arenaPtr()
++	if a == nil || len(v) == 0 {
++		return append(([]byte)(nil), v...)
++	}
++	out := arena.MakeSlice[byte](a, len(v), len(v))
++	copy(out, v)
++	return out
++}
++
++// stringCopy is string(v), backing the string with arena bytes when present.
++// The arena bytes are never mutated after this point, so aliasing them as a
++// string is sound for the lifetime of the arena.
++func (o unmarshalOptions) stringCopy(v []byte) string {
++	a := o.arenaPtr()
++	if a == nil || len(v) == 0 {
++		return string(v)
++	}
++	buf := arena.MakeSlice[byte](a, len(v), len(v))
++	copy(buf, v)
++	return unsafe.String(&buf[0], len(buf))
++}
++
++// newString is new(string), allocating in the arena when present.
++func (o unmarshalOptions) newString() *string {
++	if a := o.arenaPtr(); a != nil {
++		return arena.New[string](a)
++	}
++	return new(string)
++}
+diff --git a/internal/impl/codec_field.go b/internal/impl/codec_field.go
+index d14d7d9..015605f 100644
+--- a/internal/impl/codec_field.go
++++ b/internal/impl/codec_field.go
+@@ -56,7 +56,7 @@ func (mi *MessageInfo) initOneofFieldCoders(od protoreflect.OneofDescriptor, si
+ 			if !vi.IsNil() && !vi.Elem().IsNil() && vi.Elem().Elem().Type() == ot {
+ 				vw = vi.Elem()
+ 			} else {
+-				vw = reflect.New(ot)
++				vw = opts.newValue(ot)
+ 			}
+ 			out, err := cf.funcs.unmarshal(b, pointerOfValue(vw).Apply(zeroOffset), wtyp, &cf, opts)
+ 			if err != nil {
+@@ -143,7 +143,7 @@ func makeMessageFieldCoder(fd protoreflect.FieldDescriptor, ft reflect.Type) poi
+ 			unmarshal: func(b []byte, p pointer, wtyp protowire.Type, f *coderFieldInfo, opts unmarshalOptions) (unmarshalOutput, error) {
+ 				mp := p.AsValueOf(ft).Elem()
+ 				if mp.IsNil() {
+-					mp.Set(reflect.New(ft.Elem()))
++					mp.Set(opts.newValue(ft.Elem()))
+ 				}
+ 				return consumeMessage(b, asMessage(mp), wtyp, opts)
+ 			},
+@@ -181,7 +181,7 @@ func consumeMessageInfo(b []byte, p pointer, wtyp protowire.Type, f *coderFieldI
+ 		return out, errDecode
+ 	}
+ 	if p.Elem().IsNil() {
+-		p.SetPointer(pointerOfValue(reflect.New(f.mi.GoReflectType.Elem())))
++		p.SetPointer(pointerOfValue(opts.newValue(f.mi.GoReflectType.Elem())))
+ 	}
+ 	o, err := f.mi.unmarshalPointer(v, p.Elem(), 0, opts)
+ 	if err != nil {
+@@ -312,7 +312,7 @@ func makeGroupFieldCoder(fd protoreflect.FieldDescriptor, ft reflect.Type) point
+ 			unmarshal: func(b []byte, p pointer, wtyp protowire.Type, f *coderFieldInfo, opts unmarshalOptions) (unmarshalOutput, error) {
+ 				mp := p.AsValueOf(ft).Elem()
+ 				if mp.IsNil() {
+-					mp.Set(reflect.New(ft.Elem()))
++					mp.Set(opts.newValue(ft.Elem()))
+ 				}
+ 				return consumeGroup(b, asMessage(mp), num, wtyp, opts)
+ 			},
+@@ -341,7 +341,7 @@ func consumeGroupType(b []byte, p pointer, wtyp protowire.Type, f *coderFieldInf
+ 		return out, errUnknown
+ 	}
+ 	if p.Elem().IsNil() {
+-		p.SetPointer(pointerOfValue(reflect.New(f.mi.GoReflectType.Elem())))
++		p.SetPointer(pointerOfValue(opts.newValue(f.mi.GoReflectType.Elem())))
+ 	}
+ 	return f.mi.unmarshalPointer(b, p.Elem(), f.num, opts)
+ }
+@@ -443,7 +443,7 @@ func consumeMessageSliceInfo(b []byte, p pointer, wtyp protowire.Type, f *coderF
+ 	if n < 0 {
+ 		return out, errDecode
+ 	}
+-	m := reflect.New(f.mi.GoReflectType.Elem()).Interface()
++	m := opts.newValue(f.mi.GoReflectType.Elem()).Interface()
+ 	mp := pointerOfIface(m)
+ 	o, err := f.mi.unmarshalPointer(v, mp, 0, opts)
+ 	if err != nil {
+@@ -505,7 +505,7 @@ func consumeMessageSlice(b []byte, p pointer, goType reflect.Type, wtyp protowir
+ 	if n < 0 {
+ 		return out, errDecode
+ 	}
+-	mp := reflect.New(goType.Elem())
++	mp := opts.newValue(goType.Elem())
+ 	o, err := opts.Options().UnmarshalState(protoiface.UnmarshalInput{
+ 		Buf:     v,
+ 		Message: asMessage(mp).ProtoReflect(),
+@@ -729,7 +729,7 @@ func consumeGroupSlice(b []byte, p pointer, num protowire.Number, wtyp protowire
+ 	if n < 0 {
+ 		return out, errDecode
+ 	}
+-	mp := reflect.New(goType.Elem())
++	mp := opts.newValue(goType.Elem())
+ 	o, err := opts.Options().UnmarshalState(protoiface.UnmarshalInput{
+ 		Buf:     b,
+ 		Message: asMessage(mp).ProtoReflect(),
+@@ -770,7 +770,7 @@ func consumeGroupSliceInfo(b []byte, p pointer, wtyp protowire.Type, f *coderFie
+ 	if wtyp != protowire.StartGroupType {
+ 		return unmarshalOutput{}, errUnknown
+ 	}
+-	m := reflect.New(f.mi.GoReflectType.Elem()).Interface()
++	m := opts.newValue(f.mi.GoReflectType.Elem()).Interface()
+ 	mp := pointerOfIface(m)
+ 	out, err := f.mi.unmarshalPointer(b, mp, f.num, opts)
+ 	if err != nil {
+diff --git a/internal/impl/codec_gen.go b/internal/impl/codec_gen.go
+index f55dc01..b625e4f 100644
+--- a/internal/impl/codec_gen.go
++++ b/internal/impl/codec_gen.go
+@@ -3,6 +3,12 @@
+ // license that can be found in the LICENSE file.
+ 
+ // Code generated by generate-types. DO NOT EDIT.
++//
++// ARENA EXPERIMENT: the consumeString*/consumeBytes* decoders (singular,
++// pointer, slice, value, and NoZero variants) are hand-patched to use
++// opts.stringCopy / opts.bytesCopy / opts.bytesCopyNoZero / opts.newString.
++// Regenerating this file loses the patch; the generator
++// (internal/cmd/generate-types) is the proper place for it.
+ 
+ package impl
+ 
+@@ -5026,7 +5032,7 @@ func consumeString(b []byte, p pointer, wtyp protowire.Type, f *coderFieldInfo,
+ 	if n < 0 {
+ 		return out, errDecode
+ 	}
+-	*p.String() = string(v)
++	*p.String() = opts.stringCopy(v)
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5061,7 +5067,7 @@ func consumeStringValidateUTF8(b []byte, p pointer, wtyp protowire.Type, f *code
+ 	if !utf8.Valid(v) {
+ 		return out, errInvalidUTF8{}
+ 	}
+-	*p.String() = string(v)
++	*p.String() = opts.stringCopy(v)
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5151,9 +5157,9 @@ func consumeStringPtr(b []byte, p pointer, wtyp protowire.Type, f *coderFieldInf
+ 	}
+ 	vp := p.StringPtr()
+ 	if *vp == nil {
+-		*vp = new(string)
++		*vp = opts.newString()
+ 	}
+-	**vp = string(v)
++	**vp = opts.stringCopy(v)
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5191,9 +5197,9 @@ func consumeStringPtrValidateUTF8(b []byte, p pointer, wtyp protowire.Type, f *c
+ 	}
+ 	vp := p.StringPtr()
+ 	if *vp == nil {
+-		*vp = new(string)
++		*vp = opts.newString()
+ 	}
+-	**vp = string(v)
++	**vp = opts.stringCopy(v)
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5234,7 +5240,7 @@ func consumeStringSlice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldI
+ 	if n < 0 {
+ 		return out, errDecode
+ 	}
+-	*sp = append(*sp, string(v))
++	*sp = append(*sp, opts.stringCopy(v))
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5272,7 +5278,7 @@ func consumeStringSliceValidateUTF8(b []byte, p pointer, wtyp protowire.Type, f
+ 		return out, errInvalidUTF8{}
+ 	}
+ 	sp := p.StringSlice()
+-	*sp = append(*sp, string(v))
++	*sp = append(*sp, opts.stringCopy(v))
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5306,7 +5312,7 @@ func consumeStringValue(b []byte, _ protoreflect.Value, _ protowire.Number, wtyp
+ 		return protoreflect.Value{}, out, errDecode
+ 	}
+ 	out.n = n
+-	return protoreflect.ValueOfString(string(v)), out, nil
++	return protoreflect.ValueOfString(opts.stringCopy(v)), out, nil
+ }
+ 
+ var coderStringValue = valueCoderFuncs{
+@@ -5339,7 +5345,7 @@ func consumeStringValueValidateUTF8(b []byte, _ protoreflect.Value, _ protowire.
+ 		return protoreflect.Value{}, out, errInvalidUTF8{}
+ 	}
+ 	out.n = n
+-	return protoreflect.ValueOfString(string(v)), out, nil
++	return protoreflect.ValueOfString(opts.stringCopy(v)), out, nil
+ }
+ 
+ var coderStringValueValidateUTF8 = valueCoderFuncs{
+@@ -5380,7 +5386,7 @@ func consumeStringSliceValue(b []byte, listv protoreflect.Value, _ protowire.Num
+ 	if n < 0 {
+ 		return protoreflect.Value{}, out, errDecode
+ 	}
+-	list.Append(protoreflect.ValueOfString(string(v)))
++	list.Append(protoreflect.ValueOfString(opts.stringCopy(v)))
+ 	out.n = n
+ 	return listv, out, nil
+ }
+@@ -5415,7 +5421,7 @@ func consumeBytes(b []byte, p pointer, wtyp protowire.Type, f *coderFieldInfo, o
+ 	if n < 0 {
+ 		return out, errDecode
+ 	}
+-	*p.Bytes() = append(emptyBuf[:], v...)
++	*p.Bytes() = opts.bytesCopy(v)
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5450,7 +5456,7 @@ func consumeBytesValidateUTF8(b []byte, p pointer, wtyp protowire.Type, f *coder
+ 	if !utf8.Valid(v) {
+ 		return out, errInvalidUTF8{}
+ 	}
+-	*p.Bytes() = append(emptyBuf[:], v...)
++	*p.Bytes() = opts.bytesCopy(v)
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5494,7 +5500,7 @@ func consumeBytesNoZero(b []byte, p pointer, wtyp protowire.Type, f *coderFieldI
+ 	if n < 0 {
+ 		return out, errDecode
+ 	}
+-	*p.Bytes() = append(([]byte)(nil), v...)
++	*p.Bytes() = opts.bytesCopyNoZero(v)
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5533,7 +5539,7 @@ func consumeBytesNoZeroValidateUTF8(b []byte, p pointer, wtyp protowire.Type, f
+ 	if !utf8.Valid(v) {
+ 		return out, errInvalidUTF8{}
+ 	}
+-	*p.Bytes() = append(([]byte)(nil), v...)
++	*p.Bytes() = opts.bytesCopyNoZero(v)
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5574,7 +5580,7 @@ func consumeBytesSlice(b []byte, p pointer, wtyp protowire.Type, f *coderFieldIn
+ 	if n < 0 {
+ 		return out, errDecode
+ 	}
+-	*sp = append(*sp, append(emptyBuf[:], v...))
++	*sp = append(*sp, opts.bytesCopy(v))
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5612,7 +5618,7 @@ func consumeBytesSliceValidateUTF8(b []byte, p pointer, wtyp protowire.Type, f *
+ 		return out, errInvalidUTF8{}
+ 	}
+ 	sp := p.BytesSlice()
+-	*sp = append(*sp, append(emptyBuf[:], v...))
++	*sp = append(*sp, opts.bytesCopy(v))
+ 	out.n = n
+ 	return out, nil
+ }
+@@ -5646,7 +5652,7 @@ func consumeBytesValue(b []byte, _ protoreflect.Value, _ protowire.Number, wtyp
+ 		return protoreflect.Value{}, out, errDecode
+ 	}
+ 	out.n = n
+-	return protoreflect.ValueOfBytes(append(emptyBuf[:], v...)), out, nil
++	return protoreflect.ValueOfBytes(opts.bytesCopy(v)), out, nil
+ }
+ 
+ var coderBytesValue = valueCoderFuncs{
+@@ -5687,7 +5693,7 @@ func consumeBytesSliceValue(b []byte, listv protoreflect.Value, _ protowire.Numb
+ 	if n < 0 {
+ 		return protoreflect.Value{}, out, errDecode
+ 	}
+-	list.Append(protoreflect.ValueOfBytes(append(emptyBuf[:], v...)))
++	list.Append(protoreflect.ValueOfBytes(opts.bytesCopy(v)))
+ 	out.n = n
+ 	return listv, out, nil
+ }
+diff --git a/internal/impl/decode.go b/internal/impl/decode.go
+index 1228b5c..0a16052 100644
+--- a/internal/impl/decode.go
++++ b/internal/impl/decode.go
+@@ -26,6 +26,10 @@ type unmarshalOptions struct {
+ 		FindExtensionByNumber(message protoreflect.FullName, field protoreflect.FieldNumber) (protoreflect.ExtensionType, error)
+ 	}
+ 	depth int
++
++	// arena, when non-nil, holds a *arena.Arena (kept as any so this
++	// package builds without GOEXPERIMENT=arenas). ARENA EXPERIMENT.
++	arena any
+ }
+ 
+ func (o unmarshalOptions) Options() proto.UnmarshalOptions {
+@@ -36,6 +40,7 @@ func (o unmarshalOptions) Options() proto.UnmarshalOptions {
+ 		Resolver:       o.resolver,
+ 
+ 		NoLazyDecoding: o.NoLazyDecoding(),
++		Arena:          o.arena,
+ 	}
+ }
+ 
+@@ -82,6 +87,7 @@ func (mi *MessageInfo) unmarshal(in protoiface.UnmarshalInput) (protoiface.Unmar
+ 		flags:    in.Flags,
+ 		resolver: in.Resolver,
+ 		depth:    in.Depth,
++		arena:    in.Arena,
+ 	})
+ 	var flags protoiface.UnmarshalOutputFlags
+ 	if out.initialized {
+diff --git a/proto/arena_experiment.go b/proto/arena_experiment.go
+new file mode 100644
+index 0000000..49600a3
+--- /dev/null
++++ b/proto/arena_experiment.go
+@@ -0,0 +1,39 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build goexperiment.arenas
++
++package proto
++
++// ARENA EXPERIMENT: typed entry points for GOEXPERIMENT=arenas builds.
++// The arena proposal (golang/go#51317) is on hold indefinitely and the
++// experiment may be removed at any time; do not use in production.
++
++import "arena"
++
++// UnmarshalArena is Unmarshal with UnmarshalOptions.Arena set to a.
++// The caller allocates m (typically arena.New[T](a)); nested messages and
++// string/bytes values (including repeated elements) are allocated from a.
++// Maps, repeated-field backing arrays, and unknown fields remain
++// heap-allocated. Nothing in m
++// may be used after a.Free; use arena.Clone (shallow) to promote individual
++// values that must outlive the arena.
++func UnmarshalArena(a *arena.Arena, b []byte, m Message) error {
++	return UnmarshalOptions{Arena: a}.Unmarshal(b, m)
++}
++
++// MarshalArena is Marshal, with the output buffer preallocated from a at
++// exactly Size(m) so the append path does not regrow onto the heap. The
++// returned slice must not be used after a.Free. Internal marshal scratch
++// (e.g. deterministic map ordering) remains heap-allocated.
++func MarshalArena(a *arena.Arena, m Message) ([]byte, error) {
++	if m == nil {
++		return nil, nil
++	}
++	buf := arena.MakeSlice[byte](a, 0, Size(m))
++	// Size was just computed above and m is not mutated in between, so
++	// UseCachedSize's documented invariants hold and marshal can skip
++	// re-measuring every submessage.
++	return MarshalOptions{AllowPartial: true, UseCachedSize: true}.MarshalAppend(buf, m)
++}
+diff --git a/proto/decode.go b/proto/decode.go
+index 889d851..f9f1ee9 100644
+--- a/proto/decode.go
++++ b/proto/decode.go
+@@ -52,6 +52,16 @@ type UnmarshalOptions struct {
+ 	// default. Lazy decoding only affects submessages (annotated with [lazy =
+ 	// true] in the .proto file) within messages that use the Opaque API.
+ 	NoLazyDecoding bool
++
++	// Arena, when non-nil, must hold a *arena.Arena. ARENA EXPERIMENT:
++	// nested messages and string/bytes values are allocated from it;
++	// maps, repeated-field backing arrays, and unknown fields are not.
++	// The destination message itself is allocated by the caller (e.g.
++	// arena.New[T](a)). Nothing decoded may be used after Arena.Free.
++	// Kept as any so this package builds without GOEXPERIMENT=arenas;
++	// prefer UnmarshalArena where available. Without the experiment the
++	// field is ignored. Not for upstream; see proposals golang/go#51317.
++	Arena any
+ }
+ 
+ // Unmarshal parses the wire-format message in b and places the result in m.
+@@ -105,6 +115,7 @@ func (o UnmarshalOptions) unmarshal(b []byte, m protoreflect.Message) (out proto
+ 			Buf:      b,
+ 			Resolver: o.Resolver,
+ 			Depth:    o.RecursionLimit,
++			Arena:    o.Arena,
+ 		}
+ 		if o.DiscardUnknown {
+ 			in.Flags |= protoiface.UnmarshalDiscardUnknown
+diff --git a/reflect/protoreflect/methods.go b/reflect/protoreflect/methods.go
+index 742cb51..c4c1bc1 100644
+--- a/reflect/protoreflect/methods.go
++++ b/reflect/protoreflect/methods.go
+@@ -55,6 +55,8 @@ type (
+ 			FindExtensionByNumber(message FullName, field FieldNumber) (ExtensionType, error)
+ 		}
+ 		Depth int
++		// Arena: ARENA EXPERIMENT, mirrors protoiface.UnmarshalInput.Arena.
++		Arena any
+ 	}
+ 	unmarshalOutput = struct {
+ 		pragma.NoUnkeyedLiterals
+diff --git a/runtime/protoiface/methods.go b/runtime/protoiface/methods.go
+index 28e9e9f..8e84dd0 100644
+--- a/runtime/protoiface/methods.go
++++ b/runtime/protoiface/methods.go
+@@ -107,6 +107,13 @@ type UnmarshalInput = struct {
+ 		FindExtensionByNumber(message protoreflect.FullName, field protoreflect.FieldNumber) (protoreflect.ExtensionType, error)
+ 	}
+ 	Depth int
++
++	// Arena, when non-nil, holds a *arena.Arena for the duration of the
++	// call. ARENA EXPERIMENT: kept as any so this package (and all
++	// generated code) builds without GOEXPERIMENT=arenas. Values decoded
++	// into the message may be allocated from it and must not be used
++	// after it is freed.
++	Arena any
+ }
+ 
+ // UnmarshalOutput is output from the Unmarshal method.

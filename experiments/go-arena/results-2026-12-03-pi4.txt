@@ -1,0 +1,39 @@
+# Raw benchmark output, 2026-12-03 (v2 final: v1 code + Marshal UseCachedSize)
+# Host: Raspberry Pi 4 Model B (4 cores), linux/arm64, go1.27.4
+# Command: GOEXPERIMENT=arenas go test ./proto/ -run '^$' -bench BenchmarkArena -benchmem -benchtime=1s -count=2
+
+goos: linux
+goarch: arm64
+pkg: google.golang.org/protobuf/proto
+BenchmarkArenaUnmarshal/Nested/Heap-4         	   92966	     12442 ns/op	  63.81 MB/s	    2888 B/op	      31 allocs/op
+BenchmarkArenaUnmarshal/Nested/Heap-4         	   84914	     12568 ns/op	  63.18 MB/s	    2888 B/op	      31 allocs/op
+BenchmarkArenaUnmarshal/Nested/ArenaPerMessage-4         	   80634	     16736 ns/op	  47.44 MB/s	    2804 B/op	      12 allocs/op
+BenchmarkArenaUnmarshal/Nested/ArenaPerMessage-4         	   70555	     16770 ns/op	  47.35 MB/s	    2775 B/op	      12 allocs/op
+BenchmarkArenaUnmarshal/Nested/ArenaBatch100-4           	     763	   1463868 ns/op	  54.24 MB/s	  265312 B/op	     903 allocs/op
+BenchmarkArenaUnmarshal/Nested/ArenaBatch100-4           	     861	   1384728 ns/op	  57.34 MB/s	  269447 B/op	     903 allocs/op
+BenchmarkArenaUnmarshal/WithMaps/Heap-4                  	   33529	     35928 ns/op	  28.78 MB/s	    4983 B/op	     121 allocs/op
+BenchmarkArenaUnmarshal/WithMaps/Heap-4                  	   32566	     36373 ns/op	  28.43 MB/s	    4983 B/op	     121 allocs/op
+BenchmarkArenaUnmarshal/WithMaps/ArenaPerMessage-4       	   29197	     40670 ns/op	  25.42 MB/s	    4798 B/op	      82 allocs/op
+BenchmarkArenaUnmarshal/WithMaps/ArenaPerMessage-4       	   29046	     40217 ns/op	  25.71 MB/s	    4810 B/op	      82 allocs/op
+BenchmarkArenaUnmarshal/WithMaps/ArenaBatch100-4         	     307	   3940481 ns/op	  26.24 MB/s	  489341 B/op	    7903 allocs/op
+BenchmarkArenaUnmarshal/WithMaps/ArenaBatch100-4         	     318	   3809229 ns/op	  27.14 MB/s	  480967 B/op	    7903 allocs/op
+BenchmarkArenaUnmarshalRetained/HeapBatch1000-4          	     100	  11987769 ns/op	  66.23 MB/s	 2888002 B/op	   31000 allocs/op
+BenchmarkArenaUnmarshalRetained/HeapBatch1000-4          	     100	  11996065 ns/op	  66.19 MB/s	 2888001 B/op	   31000 allocs/op
+BenchmarkArenaUnmarshalRetained/ArenaBatch1000-4         	     100	  14335267 ns/op	  55.39 MB/s	 2717590 B/op	    9003 allocs/op
+BenchmarkArenaUnmarshalRetained/ArenaBatch1000-4         	     100	  14455413 ns/op	  54.93 MB/s	 2800165 B/op	    9003 allocs/op
+BenchmarkArenaUnmarshalLarge/Heap-4                      	    5122	    240163 ns/op	 522.16 MB/s	  157040 B/op	     427 allocs/op
+BenchmarkArenaUnmarshalLarge/Heap-4                      	    4486	    242821 ns/op	 516.45 MB/s	  157040 B/op	     427 allocs/op
+BenchmarkArenaUnmarshalLarge/ArenaPerMessage-4           	    3910	    396574 ns/op	 316.22 MB/s	  151265 B/op	      22 allocs/op
+BenchmarkArenaUnmarshalLarge/ArenaPerMessage-4           	    2781	    396901 ns/op	 315.96 MB/s	  150577 B/op	      22 allocs/op
+BenchmarkArenaUnmarshalLarge/ArenaBatch10-4              	     303	   3966775 ns/op	 316.14 MB/s	 1501968 B/op	     193 allocs/op
+BenchmarkArenaUnmarshalLarge/ArenaBatch10-4              	     304	   3984988 ns/op	 314.69 MB/s	 1524649 B/op	     193 allocs/op
+BenchmarkArenaMarshal/Heap-4                             	  215060	      5708 ns/op	 139.09 MB/s	     896 B/op	       1 allocs/op
+BenchmarkArenaMarshal/Heap-4                             	  197503	      5707 ns/op	 139.13 MB/s	     896 B/op	       1 allocs/op
+BenchmarkArenaMarshal/HeapAppendPrealloc-4               	  303057	      4123 ns/op	 192.59 MB/s	     896 B/op	       1 allocs/op
+BenchmarkArenaMarshal/HeapAppendPrealloc-4               	  282696	      4044 ns/op	 196.33 MB/s	     896 B/op	       1 allocs/op
+BenchmarkArenaMarshal/ArenaPerMessage-4                  	  150644	      7669 ns/op	 103.53 MB/s	     823 B/op	       2 allocs/op
+BenchmarkArenaMarshal/ArenaPerMessage-4                  	  154059	      7755 ns/op	 102.39 MB/s	     859 B/op	       2 allocs/op
+BenchmarkArenaMarshal/ArenaBatch100-4                    	    1982	    600088 ns/op	 132.31 MB/s	   79214 B/op	       2 allocs/op
+BenchmarkArenaMarshal/ArenaBatch100-4                    	    1945	    601527 ns/op	 132.00 MB/s	   76475 B/op	       2 allocs/op
+PASS
+ok  	google.golang.org/protobuf/proto	41.752s
